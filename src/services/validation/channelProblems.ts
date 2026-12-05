@@ -8,7 +8,7 @@
  */
 
 import type { Channel } from '../../models/Channel';
-import { isNoTxFrequency, isRxInNoTxBand, isValidFrequencyRange } from './frequencyValidator';
+import { isChannelTxOmitted, isNoTxFrequency, isValidFrequencyRange } from './frequencyValidator';
 import { isChannelWritable, type WriteFilterOptions } from './writeFilter';
 
 export interface ChannelWriteRule extends WriteFilterOptions {
@@ -40,10 +40,7 @@ export function channelProblems(channel: Channel, rule: ChannelWriteRule): Chann
       : rule.outOfBand
         ? `Too high to store, ${LEFT_OUT}`
         : `Outside this radio's bands, ${LEFT_OUT}`;
-  const blankTx =
-    rule.outOfBand || rule.blankTxAnyBand
-      ? isNoTxFrequency(channel.txFrequency)
-      : isRxInNoTxBand(channel.rxFrequency) && channel.forbidTx && isNoTxFrequency(channel.txFrequency);
+  const blankTx = isChannelTxOmitted(channel, rule) || (rule.outOfBand && isNoTxFrequency(channel.txFrequency));
 
   if (bad(channel.rxFrequency)) problems.rx = why(channel.rxFrequency);
   if (!blankTx && bad(channel.txFrequency)) problems.tx = why(channel.txFrequency);

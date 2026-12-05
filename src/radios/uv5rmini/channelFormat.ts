@@ -153,12 +153,8 @@ export function writeChannelToImage(
   }
   out.set(raw.rawBytes);
   out.set(encodeBcdFreq(raw.rxFreqHz), 0);
-  if (raw.duplex === 'off') {
-    for (let i = 4; i < 8; i++) out[i] = 0xff;
-  } else {
-    const txHz = raw.txFreqHz || raw.rxFreqHz;
-    out.set(encodeBcdFreq(txHz), 4);
-  }
+  if (raw.duplex === 'off' || raw.txFreqHz === 0) out.fill(0xff, 4, 8);
+  else out.set(encodeBcdFreq(raw.txFreqHz), 4);
   out.set(encodeTone(raw.rxtone), 8);
   out.set(encodeTone(raw.txtone), 10);
   const nameStr = (raw.name || '').trim().slice(0, 12);

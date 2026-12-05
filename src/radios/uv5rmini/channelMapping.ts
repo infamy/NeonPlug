@@ -3,6 +3,7 @@
  */
 
 import type { Channel, CTCSSDCS } from '../../models';
+import { isNoTxFrequency, NO_TX_FREQUENCY } from '../../services/validation/frequencyValidator';
 import type { Uv5rMiniChannelRaw } from './channelFormat';
 import { encodeBcdFreq, encodeTone } from './channelFormat';
 
@@ -32,12 +33,6 @@ function ctcssDcsToStr(c: CTCSSDCS): string {
 /** Convert NeonPlug Channel to UV5R-Mini raw shape (for write). */
 export function channelToUv5rMiniRaw(ch: Channel): Uv5rMiniChannelRaw {
   const rxHz = Math.round((ch.rxFrequency || 0) * 1e6);
-  const txHz = Math.round((ch.txFrequency ?? ch.rxFrequency ?? 0) * 1e6);
-  let duplex = '';
-  if (rxHz > 0) {
-    if (txHz === 0 || txHz === rxHz) duplex = '';
-    else duplex = txHz > rxHz ? '+' : '-';
-  }
   const rawBytes = new Uint8Array(32);
   if (rxHz === 0) {
     rawBytes.fill(0xff);
@@ -55,13 +50,13 @@ export function channelToUv5rMiniRaw(ch: Channel): Uv5rMiniChannelRaw {
       rawBytes,
     };
   }
-  rawBytes.fill(0);
+  const txHz = ch.forbidTx || isNoTxFrequency(ch.txFrequency)
+    ? 0
+    : Math.round((ch.txFrequency ?? 0) * 1e6);
+  const duplex = txHz === 0 ? 'off' : txHz === rxHz ? '' : txHz > rxHz ? '+' : '-';
   rawBytes.set(encodeBcdFreq(rxHz), 0);
-  if (duplex !== 'off') {
-    rawBytes.set(encodeBcdFreq(txHz), 4);
-  } else {
-    rawBytes[4] = rawBytes[5] = rawBytes[6] = rawBytes[7] = 0xff;
-  }
+  if (duplex === 'off') rawBytes.fill(0xff, 4, 8);
+  else rawBytes.set(encodeBcdFreq(txHz), 4);
   rawBytes.set(encodeTone(ctcssDcsToStr(ch.rxCtcssDcs ?? DEFAULT_CTCSSDCS)), 8);
   rawBytes.set(encodeTone(ctcssDcsToStr(ch.txCtcssDcs ?? DEFAULT_CTCSSDCS)), 10);
   rawBytes[12] = 1;
@@ -79,7 +74,7 @@ export function channelToUv5rMiniRaw(ch: Channel): Uv5rMiniChannelRaw {
     num: ch.number,
     empty: false,
     rxFreqHz: rxHz,
-    txFreqHz: duplex === 'off' ? 0 : txHz,
+    txFreqHz: txHz,
     duplex,
     rxtone: ctcssDcsToStr(ch.rxCtcssDcs ?? DEFAULT_CTCSSDCS),
     txtone: ctcssDcsToStr(ch.txCtcssDcs ?? DEFAULT_CTCSSDCS),
@@ -93,14 +88,14 @@ export function channelToUv5rMiniRaw(ch: Channel): Uv5rMiniChannelRaw {
 /** Convert UV5R-Mini raw channel to NeonPlug Channel. */
 export function uv5rMiniRawToChannel(raw: Uv5rMiniChannelRaw): Channel {
   const rxMhz = raw.rxFreqHz / 1e6;
-  const txMhz = raw.txFreqHz > 0 ? raw.txFreqHz / 1e6 : rxMhz;
+  const forbidTx = raw.duplex === 'off' || raw.txFreqHz === 0;
   return {
     number: raw.num,
     name: raw.name || '—',
     rxFrequency: rxMhz,
-    txFrequency: txMhz,
+    txFrequency: forbidTx ? NO_TX_FREQUENCY : raw.txFreqHz / 1e6,
     mode: 'Analog',
-    forbidTx: false,
+    forbidTx,
     loneWorker: false,
     bandwidth: raw.mode === 'FM' ? '25kHz' : '12.5kHz',
     scanAdd: false,
