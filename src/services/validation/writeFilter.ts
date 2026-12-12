@@ -13,16 +13,15 @@ import type { Channel } from '../../models/Channel';
 import type { Zone } from '../../models/Zone';
 import type { ScanList } from '../../models/ScanList';
 import type { RadioBandLimits } from '../../types/radioCapabilities';
-import { isWritableChannelFrequency } from './frequencyValidator';
+import { isWritableChannelFrequency, type ChannelTxOptions } from './frequencyValidator';
 
-export interface WriteFilterOptions {
+export interface WriteFilterOptions extends ChannelTxOptions {
   /**
    * False on the DA-7X2, whose write planner checks channel frequencies itself
    * and which sends every scan list by its slot, empty ones included.
    */
   filterBand: boolean;
   bandLimits?: RadioBandLimits | null;
-  blankTxAnyBand?: boolean;
   outOfBand?: boolean;
 }
 
@@ -42,10 +41,7 @@ export interface WritableCodeplug {
 export function isChannelWritable(channel: Channel, options: WriteFilterOptions): boolean {
   return (
     !options.filterBand ||
-    isWritableChannelFrequency(channel, options.bandLimits, {
-      blankTxAnyBand: options.blankTxAnyBand,
-      outOfBand: options.outOfBand,
-    })
+    isWritableChannelFrequency(channel, options.bandLimits, options)
   );
 }
 

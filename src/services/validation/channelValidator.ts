@@ -1,6 +1,6 @@
 import type { Channel } from '../../models/Channel';
 import type { RadioBandLimits } from '../../types/radioCapabilities';
-import { isNoTxFrequency, isRxInNoTxBand, isValidFrequencyRange } from './frequencyValidator';
+import { isChannelTxOmitted, isValidFrequencyRange, type ChannelTxOptions } from './frequencyValidator';
 import { isValidColorCode, isValidTimeSlot } from './dmrValidator';
 
 export interface ValidationError {
@@ -14,11 +14,9 @@ const DEFAULT_MAX_CHANNELS = 4000;
 /** Default longest name when capabilities don't specify: the DM-32's 16. */
 const DEFAULT_MAX_NAME_LENGTH = 16;
 
-export interface ChannelValidationOptions {
+export interface ChannelValidationOptions extends ChannelTxOptions {
   /** capabilities.maxChannelNameLength */
   maxNameLength?: number;
-  /** capabilities.blankTxAnyBand: a blank TX is allowed whatever the RX. */
-  blankTxAnyBand?: boolean;
   /** False where a write keeps a channel whatever its RX (the DA-7X2's planner checks TX only). */
   checkRxBand?: boolean;
 }
@@ -48,10 +46,7 @@ export function validateChannel(
   if (channel.rxFrequency <= 0) {
     errors.push({ field: 'rxFrequency', message: 'RX frequency must be greater than 0' });
   }
-  // The same blank-TX rule as isValidChannelFrequency.
-  const blankTx = options.blankTxAnyBand
-    ? isNoTxFrequency(channel.txFrequency)
-    : isRxInNoTxBand(channel.rxFrequency) && channel.forbidTx && isNoTxFrequency(channel.txFrequency);
+  const blankTx = isChannelTxOmitted(channel, options);
   if (!blankTx && channel.txFrequency <= 0) {
     errors.push({ field: 'txFrequency', message: 'TX frequency must be greater than 0' });
   }

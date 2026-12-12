@@ -19,6 +19,8 @@ version says how old a build is, not how big its changes are. Whether a saved
 
 ## [Unreleased]
 
+- UV5R-Mini: Forbid TX is preserved when reading and writing channels, including CSV imports with TX frequency set to zero.
+
 ## [2026.11.0] — 2026-11-27
 
 - Channel wizard: new Marine (Australia) preset, the Australian VHF marine voice channels (#209).

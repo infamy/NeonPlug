@@ -35,6 +35,7 @@ export function writeFilterOptionsFor(
       !(model != null && (D890_MODEL_IDS as readonly string[]).includes(model)) && !caps?.writeKeepsEveryBand,
     bandLimits: caps?.bandLimits,
     blankTxAnyBand: caps?.blankTxAnyBand,
+    forbidTxBlanksFrequency: caps?.forbidTxBlanksFrequency,
     outOfBand,
   };
 }
