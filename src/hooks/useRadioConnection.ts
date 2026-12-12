@@ -600,7 +600,7 @@ export function useRadioConnection() {
 
       proto.onProgress = savedProgress;
 
-      // Persist the clone-radio memory image (FT-65 family) so a later write —
+      // Persist the clone-radio memory image so a later write —
       // which runs on a fresh protocol instance — can preserve non-channel
       // regions (settings, DTMF, P-keys) instead of writing zeros.
       const memoryImage = proto.getMemoryImage?.();
@@ -1220,7 +1220,7 @@ export function useRadioConnection() {
           console.warn('[Connection] Store cache is empty - will need to read all blocks from radio');
         }
       } else if (protocol.setMemoryImage) {
-        // Clone radios (FT-65 family): restore the memory image from the last read
+        // Clone radios: restore the memory image from the last read
         // so the full-image write preserves non-channel regions. Only restore an
         // image that came from the same model — never write one radio's image to another.
         const { cachedMemoryImage } = useRadioStore.getState();
@@ -1265,9 +1265,7 @@ export function useRadioConnection() {
       setRadioInfo(connectedRadioInfo);
       setConnected(true);
       
-      // Settings state is needed before the channel write: buffered-settings
-      // protocols (Yaesu clone) flush settings into the memory image that
-      // writeChannels uploads, so they must be staged first or they are never sent.
+      // Buffered protocols send settings with channels, so stage them first.
       const radioSettingsStore = useRadioSettingsStore.getState();
       const radioSettings = radioSettingsStore.settings;
       const changedFields = radioSettingsStore.getChangedFields();
@@ -1278,8 +1276,7 @@ export function useRadioConnection() {
         shouldWriteSettings(
           true,
           changedFields.length,
-          getCapabilitiesForModel(connectedRadioInfo.model ?? effectiveModel ?? '')?.writesSettingsOnEveryWrite,
-          protocol.bufferedSettingsWrite
+          getCapabilitiesForModel(connectedRadioInfo.model ?? effectiveModel ?? '')?.writesSettingsOnEveryWrite
         );
 
       // Refuse BEFORE the channel write, not after it. Protocols that cannot
@@ -1307,7 +1304,9 @@ export function useRadioConnection() {
         await dm32.writeAllData(validChannels, filteredZones, filteredScanLists);
       } else {
         if (hasSettingsToWrite && protocol.bufferedSettingsWrite) {
-          onProgress?.(15, `Staging ${changedFields.length} changed setting(s)...`, steps[4]);
+          onProgress?.(15, changedFields.length
+            ? `Staging ${changedFields.length} changed setting(s)...`
+            : 'Staging radio settings...', steps[4]);
           await protocol.writeRadioSettings(radioSettings, { changedFields });
         }
         if (d890Write) {
@@ -1391,9 +1390,7 @@ export function useRadioConnection() {
         }
       }
 
-      // Step 6: Write radio settings if modified — direct-write protocols only
-      // (DM-32, UV5R-Mini); buffered-settings protocols were handled with the
-      // channel write above.
+      // Step 6: Direct settings writes only. Buffered settings went out with channels.
       if (hasSettingsToWrite && !protocol.bufferedSettingsWrite) {
         onProgress?.(95, 'Writing settings to radio...', steps[4]);
         await protocol.writeRadioSettings(radioSettings, { changedFields });
