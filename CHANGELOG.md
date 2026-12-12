@@ -19,6 +19,8 @@ version says how old a build is, not how big its changes are. Whether a saved
 
 ## [Unreleased]
 
+- UV5R-Mini: Writes no longer try to read settings after uploading channels. Read the destination radio before opening a saved codeplug to preserve settings NeonPlug doesn't edit.
+
 ## [2026.11.0] — 2026-11-27
 
 - Channel wizard: new Marine (Australia) preset, the Australian VHF marine voice channels (#209).

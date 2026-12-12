@@ -11,6 +11,7 @@ import { UV5RMiniBleConnection, requestUV5RMiniBleDevice } from './bleConnection
 import {
   BAOFENG_MEM_STARTS,
   BAOFENG_MEM_SIZES,
+  BAOFENG_MEM_TOTAL,
   BAOFENG_BLOCK_SIZE,
   BAOFENG_CLONE_BLOCK_COUNT,
   BAOFENG_CHANNEL_COUNT,
@@ -35,25 +36,24 @@ type ConnectionLike = {
 export class UV5RMiniProtocol extends BaseAnalogProtocol {
   private connection: ConnectionLike | null = null;
   private port: import('./serialConnection').UV5RMiniSerialPort | null = null;
-  /** Cached image from last readChannels (used by readRadioSettings and getFirmwareFromCache). */
+  // Upload sessions cannot read back a block to patch it. Stage settings
+  // before writing any channels and send them in the same upload.
+  readonly bufferedSettingsWrite = true;
+  private pendingSettings: Uv5rMiniSettings | null = null;
   private cachedImage: Uint8Array | null = null;
   /** Which direction this session was opened in. A write session reads nothing. */
   private sessionMode: 'download' | 'upload' = 'download';
 
-  /**
-   * Expose the cached clone image so `useRadioConnection` can persist it into
-   * `radioStore.cachedMemoryImage` after a read, which is what the Diagnostics
-   * memory-image viewer renders.
-   *
-   * Getter only, deliberately: `setMemoryImage` is NOT implemented, because the
-   * restore path exists to let a whole-image upload preserve untouched regions —
-   * and this radio doesn't do that. `writeChannels` builds a fresh image but
-   * only writes blocks inside the channel region, so everything else on the
-   * radio is preserved by scoping rather than by seeding. Adding a setter would
-   * change what `readRadioSettings` sees without making any write safer.
-   */
   getMemoryImage(): Uint8Array | null {
     return this.cachedImage;
+  }
+
+  setMemoryImage(image: Uint8Array): void {
+    if (image.length !== BAOFENG_MEM_TOTAL) {
+      throw new Error('Incomplete UV5R-Mini memory image. Read the radio again before writing.');
+    }
+    // Shared with the store. Only patch a private copy in writeChannels.
+    this.cachedImage = image;
   }
 
   /** Parse firmware string from cached clone image (call after readChannels). Used to enrich radioInfo. */
@@ -105,6 +105,7 @@ export class UV5RMiniProtocol extends BaseAnalogProtocol {
 
   async disconnect(): Promise<void> {
     this.cachedImage = null;
+    this.pendingSettings = null;
     if (this.connection) {
       await this.connection.disconnect();
       this.connection = null;
@@ -157,7 +158,7 @@ export class UV5RMiniProtocol extends BaseAnalogProtocol {
   /** Full clone: read all blocks, build image, parse channels. */
   async readChannels(): Promise<Channel[]> {
     if (!this.connection) throw new Error('Not connected');
-    const image = new Uint8Array(0x8240);
+    const image = new Uint8Array(BAOFENG_MEM_TOTAL);
     let offset = 0;
     let blockIndex = 0;
     for (let r = 0; r < BAOFENG_MEM_STARTS.length; r++) {
@@ -208,8 +209,13 @@ export class UV5RMiniProtocol extends BaseAnalogProtocol {
     // caller that connected without saying which direction it wanted.
     if (this.sessionMode !== 'upload') await this.connection.handshakeUpload();
 
-    const image = new Uint8Array(0x8240);
-    image.fill(0xff);
+    const blockSize = this.connection.uploadBlockSize ?? BAOFENG_BLOCK_SIZE;
+    const channelBytes = BAOFENG_CHANNEL_COUNT * BAOFENG_CHANNEL_SIZE;
+    const channelBlocks = Math.ceil(channelBytes / blockSize);
+    const totalBlocks = channelBlocks + (this.pendingSettings ? 1 : 0);
+    const image = this.cachedImage?.slice() ?? new Uint8Array(channelBlocks * blockSize);
+    image.fill(0xff, 0, channelBlocks * blockSize);
+    if (this.pendingSettings) writeUv5rMiniSettings(image, this.pendingSettings);
     for (let i = 0; i < rawList.length; i++) {
       const raw = rawList[i];
       const idx = raw.num - 1;
@@ -218,13 +224,7 @@ export class UV5RMiniProtocol extends BaseAnalogProtocol {
       }
     }
 
-    // Bluetooth takes 0x80 at a time, serial 0x40 (CHIRP's UV5RMini._upload).
-    // The last block of the channel area runs 0x20 past it into the gap before
-    // the settings at 0x8040, and carries the 0xff this image is filled with.
-    const blockSize = this.connection.uploadBlockSize ?? BAOFENG_BLOCK_SIZE;
     let written = 0;
-    const channelBytes = BAOFENG_CHANNEL_COUNT * BAOFENG_CHANNEL_SIZE;
-    const totalBlocks = Math.ceil(channelBytes / blockSize);
     for (let addr = 0; addr < channelBytes; addr += blockSize) {
       const block = image.subarray(addr, addr + blockSize);
       await this.connection.writeBlock(addr, block);
@@ -233,6 +233,28 @@ export class UV5RMiniProtocol extends BaseAnalogProtocol {
         this.onProgress((written / totalBlocks) * 100, `Writing block ${written}/${totalBlocks}`);
       }
     }
+
+    if (this.pendingSettings) {
+      // Image offset 0x8040 is the start of the second region, 0x9000
+      // on the radio. Like CHIRP's UV5RMini._upload, pad the short region
+      // on BLE with 0xff, never bytes from the next region (ANI).
+      const settings = image.subarray(UV5RMINI_SETTINGS_OFFSET, UV5RMINI_SETTINGS_OFFSET + BAOFENG_MEM_SIZES[1]);
+      let block = settings;
+      if (blockSize > settings.length) {
+        block = new Uint8Array(blockSize);
+        block.set(settings);
+        block.fill(0xff, settings.length);
+      }
+      this.onProgress?.((written / totalBlocks) * 100, 'Writing settings to radio...');
+      try {
+        await this.connection.writeBlock(BAOFENG_MEM_STARTS[1], block);
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        throw new Error(`The radio acknowledged the channels, but the settings write was not confirmed: ${reason}`);
+      }
+      this.pendingSettings = null;
+    }
+    if (this.cachedImage) this.cachedImage = image;
   }
 
   override async readRadioSettings(): Promise<RadioSettings | null> {
@@ -245,13 +267,13 @@ export class UV5RMiniProtocol extends BaseAnalogProtocol {
 
   override async writeRadioSettings(settings: RadioSettings, _options?: { changedFields?: string[] }): Promise<void> {
     const radioSpecific = settings.radioSpecific as Uv5rMiniSettings | undefined;
-    if (!radioSpecific || !this.connection) return;
-    // Read current settings block from radio, merge our changes, write back
-    const block = await this.connection.readBlock(UV5RMINI_SETTINGS_OFFSET);
-    const image = new Uint8Array(UV5RMINI_SETTINGS_OFFSET + 64);
-    image.fill(0xff);
-    image.set(block, UV5RMINI_SETTINGS_OFFSET);
-    writeUv5rMiniSettings(image, radioSpecific);
-    await this.connection.writeBlock(UV5RMINI_SETTINGS_OFFSET, image.subarray(UV5RMINI_SETTINGS_OFFSET));
+    if (!radioSpecific) throw new Error('Missing UV5R-Mini settings. Nothing was written.');
+    if (!this.cachedImage) {
+      throw new Error(
+        'Save your edits, read the UV5R-Mini, then reopen your codeplug before writing. ' +
+        'The settings need the original bytes from a radio read. Nothing was written.'
+      );
+    }
+    this.pendingSettings = radioSpecific;
   }
 }
