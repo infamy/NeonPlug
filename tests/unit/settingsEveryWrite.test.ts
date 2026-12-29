@@ -1,4 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { createDefaultChannel } from '../../src/utils/channelHelpers';
+import { BAOFENG_MEM_TOTAL } from '../../src/radios/uv5rmini/constants';
 import { shouldWriteSettings } from '../../src/utils/settingsWritePlan';
 import { getCapabilitiesForModel } from '../../src/radios/capabilities';
 import { buildWriteConfirmation } from '../../src/components/layout/writeConfirmation';
@@ -36,19 +38,17 @@ const OUT_OF_BOX = {
 
 describe('which writes send the settings', () => {
   it('sends them on every write for a radio that opts in, edited or not', () => {
-    expect(shouldWriteSettings(true, 0, true, undefined)).toBe(true);
-    expect(shouldWriteSettings(true, 3, true, undefined)).toBe(true);
+    expect(shouldWriteSettings(true, 0, true)).toBe(true);
+    expect(shouldWriteSettings(true, 3, true)).toBe(true);
   });
 
-  it('keeps the old rule for radios that have not opted in, and for buffered writers', () => {
-    expect(shouldWriteSettings(true, 0, undefined, undefined)).toBe(false);
-    expect(shouldWriteSettings(true, 2, undefined, undefined)).toBe(true);
-    expect(shouldWriteSettings(true, 0, true, true)).toBe(false);
-    expect(shouldWriteSettings(true, 1, undefined, true)).toBe(true);
+  it('only sends edits for radios that have not opted in', () => {
+    expect(shouldWriteSettings(true, 0, undefined)).toBe(false);
+    expect(shouldWriteSettings(true, 2, undefined)).toBe(true);
   });
 
   it('sends nothing with no settings loaded', () => {
-    expect(shouldWriteSettings(false, 0, true, undefined)).toBe(false);
+    expect(shouldWriteSettings(false, 0, true)).toBe(false);
   });
 
   it('is turned on for the UV5R-Mini and the DM-3x radios only', () => {
@@ -63,38 +63,63 @@ describe('which writes send the settings', () => {
 });
 
 describe('cloning a UV5R-Mini (#206)', () => {
-  it("puts the first radio's settings onto the second, keeping the bytes it does not map", async () => {
-    // The second radio's own settings block, with a byte no field maps.
-    const radioB = new Uint8Array(UV5RMINI_SETTINGS_OFFSET + 64).fill(0xff);
-    writeUv5rMiniSettings(radioB, OUT_OF_BOX);
-    const unmapped = radioB.subarray(UV5RMINI_SETTINGS_OFFSET).findIndex((b, i) => {
-      const probe = radioB.slice();
-      probe[UV5RMINI_SETTINGS_OFFSET + i] = b ^ 0x01;
-      return JSON.stringify(parseUv5rMiniSettings(probe)) === JSON.stringify(parseUv5rMiniSettings(radioB));
-    });
-    expect(unmapped).toBeGreaterThanOrEqual(0);
-    radioB[UV5RMINI_SETTINGS_OFFSET + unmapped] = 0x5a;
+  const channels = [createDefaultChannel({ number: 1, name: 'Test', rxFrequency: 146.52 })];
+  const settings = { radioSpecific: CONFIGURED } as unknown as RadioSettings;
 
-    let written: Uint8Array | null = null;
+  function upload(blockSize: number, writeBlock: (addr: number, data: Uint8Array) => Promise<void>) {
     const proto = new UV5RMiniProtocol();
-    (proto as unknown as { connection: object }).connection = {
-      readBlock: async () => radioB.slice(UV5RMINI_SETTINGS_OFFSET, UV5RMINI_SETTINGS_OFFSET + 64),
-      writeBlock: async (_addr: number, data: Uint8Array) => {
-        written = data.slice();
-      },
-    };
+    Object.assign(proto, { sessionMode: 'upload', connection: { uploadBlockSize: blockSize, writeBlock } });
+    return proto;
+  }
 
-    await proto.writeRadioSettings({ radioSpecific: CONFIGURED } as unknown as RadioSettings, { changedFields: [] });
+  it.each([64, 128])('sends unchanged settings in a write-only session with %i-byte blocks', async (size) => {
+    const radioB = new Uint8Array(BAOFENG_MEM_TOTAL).fill(0x5a);
+    writeUv5rMiniSettings(radioB, OUT_OF_BOX);
+    const expected = radioB.slice();
+    writeUv5rMiniSettings(expected, CONFIGURED);
+    const addresses: number[] = [];
+    const proto = upload(size, async (addr, data) => {
+      addresses.push(addr);
+      expect(data).toHaveLength(size);
+      if (addr === 0x9000) {
+        expect(data.subarray(0, 64)).toEqual(expected.subarray(0x8040, 0x8080));
+        expect(data.subarray(64)).toEqual(new Uint8Array(size - 64).fill(0xff));
+      }
+    });
+    proto.setMemoryImage(radioB);
+    await proto.writeRadioSettings(settings, { changedFields: [] });
+    expect(addresses).toEqual([]);
+    await proto.writeChannels(channels);
+    expect(addresses).toEqual([...Array.from({ length: 0x7d00 / size }, (_, i) => i * size), 0x9000]);
+    expect(parseUv5rMiniSettings(proto.getMemoryImage()!)).toEqual(CONFIGURED);
+    expect(proto.getMemoryImage()!.subarray(0x7d00)).toEqual(expected.subarray(0x7d00));
+    expect(parseUv5rMiniSettings(radioB)).toEqual(OUT_OF_BOX);
+    expect(radioB[0]).toBe(0x5a);
+  });
 
-    expect(written).not.toBeNull();
-    const after = radioB.slice();
-    after.set(written!, UV5RMINI_SETTINGS_OFFSET);
-    expect(parseUv5rMiniSettings(after)).toEqual(parseUv5rMiniSettings((() => {
-      const img = new Uint8Array(UV5RMINI_SETTINGS_OFFSET + 64).fill(0xff);
-      writeUv5rMiniSettings(img, CONFIGURED);
-      return img;
-    })()));
-    expect(after[UV5RMINI_SETTINGS_OFFSET + unmapped]).toBe(0x5a);
+  it('refuses settings without a complete read before any write', async () => {
+    const writeBlock = vi.fn();
+    const proto = upload(64, writeBlock);
+    expect(() => proto.setMemoryImage(new Uint8Array(0x8040))).toThrow(/incomplete/i);
+    await expect(proto.writeRadioSettings(settings)).rejects.toThrow(/read the UV5R-Mini/i);
+    expect(writeBlock).not.toHaveBeenCalled();
+  });
+
+  it.each([0x7cc0, 0x9000])('does not claim success or advance the cache on a lost ACK at %i', async (failed) => {
+    const baseline = new Uint8Array(BAOFENG_MEM_TOTAL);
+    let lastAddress = -1;
+    const proto = upload(64, async (addr) => {
+      lastAddress = addr;
+      if (addr === failed) throw new Error('ACK timeout');
+    });
+    proto.setMemoryImage(baseline);
+    await proto.writeRadioSettings(settings, { changedFields: ['radioSpecific.beep'] });
+    await expect(proto.writeChannels(channels)).rejects.toThrow(
+      failed === 0x9000 ? /acknowledged the channels.*settings.*ACK timeout/ : /^ACK timeout$/
+    );
+    expect(lastAddress).toBe(failed);
+    expect(proto.getMemoryImage()).toBe(baseline);
+    expect(baseline[UV5RMINI_SETTINGS_OFFSET]).toBe(0);
   });
 });
 

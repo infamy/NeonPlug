@@ -47,7 +47,7 @@ export const UV5RMINI_CAPABILITIES: RadioCapabilities = {
   bandLimits: DEFAULT_BAND_LIMITS,
   blankTxAnyBand: true,
   forbidTxBlanksFrequency: true,
-  // Its settings write lays every mapped field over the radio's own block.
+  // The upload lays every mapped field over the last read's settings block.
   writesSettingsOnEveryWrite: true,
   writeValidations: {
     channelsMustBeInZones: false,
