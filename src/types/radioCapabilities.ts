@@ -176,7 +176,7 @@ export interface RadioCapabilities {
    * Every write sends the codeplug's settings, changed or not, as the vendor CPS
    * does. Without it a codeplug read from one radio and written unchanged to
    * another left the second radio's settings as they were (#206). Only for
-   * radios whose settings write is direct and puts back what it does not map;
+   * radios whose settings write preserves unmapped bytes from the read;
    * see utils/settingsWritePlan.ts.
    */
   writesSettingsOnEveryWrite?: boolean;
