@@ -1,15 +1,15 @@
 import type { Channel } from '../../models/Channel';
-import type { RadioBandLimits } from '../../types/radioCapabilities';
+import type { RadioBandLimits, RadioCapabilities } from '../../types/radioCapabilities';
 import { DEFAULT_BAND_LIMITS } from '../../types/radioCapabilities';
 
 /** RX range where TX is not used (aviation/FM receive-only). TX bytes stored as 0xFF on radio. */
 export const NO_TX_BAND_RX_MIN_MHZ = 87;
 export const NO_TX_BAND_RX_MAX_MHZ = 136;
 
-/** Display value for "no TX" (0xFF on radio). Shown when RX is in 87–136 MHz and Forbid TX. */
+/** Display value for "no TX" (0xFF on radio). */
 export const NO_TX_FREQUENCY = 1666.666;
 
-/** True if txFrequency is the sentinel for "no TX" (receive-only in 87–136 band). */
+/** True if txFrequency is the sentinel for "no TX". */
 export function isNoTxFrequency(txFrequency: number): boolean {
   return txFrequency >= 1666 && txFrequency < 1667;
 }
@@ -40,22 +40,26 @@ export function hasBlankTx(channel: Pick<Channel, 'rxFrequency' | 'txFrequency'>
   return isNoTxFrequency(channel.txFrequency) && (blankTxAnyBand === true || isRxInNoTxBand(channel.rxFrequency));
 }
 
+export type ChannelTxOptions = Pick<RadioCapabilities, 'blankTxAnyBand' | 'forbidTxBlanksFrequency'>;
+
+/** Whether the radio stores no TX frequency, so only RX needs a band check. */
+export function isChannelTxOmitted(channel: Channel, options?: ChannelTxOptions): boolean {
+  return (options?.forbidTxBlanksFrequency === true && channel.forbidTx) ||
+    ((options?.blankTxAnyBand === true || channel.forbidTx) && hasBlankTx(channel, options?.blankTxAnyBand));
+}
+
 /**
  * Check if a channel's frequencies are within supported ranges.
  * When limits is provided (e.g. from getCapabilitiesForModel(radioInfo?.model)?.bandLimits), uses those.
- * A channel with a blank TX only has its RX checked: in 87–136 MHz with Forbid TX on any radio,
- * and in any band, Forbid TX or not, on a radio with `blankTxAnyBand`.
+ * When the radio stores no TX frequency, only RX is checked.
  */
 export function isValidChannelFrequency(
   channel: Channel,
   limits?: RadioBandLimits | null,
-  options?: { blankTxAnyBand?: boolean }
+  options?: ChannelTxOptions
 ): boolean {
   if (channel.rxFrequency <= 0) return false;
-  const blankTx = options?.blankTxAnyBand
-    ? isNoTxFrequency(channel.txFrequency)
-    : isRxInNoTxBand(channel.rxFrequency) && channel.forbidTx && isNoTxFrequency(channel.txFrequency);
-  if (blankTx) {
+  if (isChannelTxOmitted(channel, options)) {
     return isValidFrequencyRange(channel.rxFrequency, limits);
   }
   if (channel.txFrequency <= 0) return false;
@@ -72,11 +76,12 @@ export function isValidChannelFrequency(
 export function isWritableChannelFrequency(
   channel: Channel,
   limits: RadioBandLimits | null | undefined,
-  options: { blankTxAnyBand?: boolean; outOfBand?: boolean }
+  options: ChannelTxOptions & { outOfBand?: boolean }
 ): boolean {
   if (!options.outOfBand) return isValidChannelFrequency(channel, limits, options);
   const storable = (mhz: number) => mhz > 0 && mhz < 1000;
-  return storable(channel.rxFrequency) && (isNoTxFrequency(channel.txFrequency) || storable(channel.txFrequency));
+  return storable(channel.rxFrequency) &&
+    (isNoTxFrequency(channel.txFrequency) || isChannelTxOmitted(channel, options) || storable(channel.txFrequency));
 }
 
 /** Band limits from radio capabilities (e.g. getCapabilitiesForModel(radioInfo?.model)?.bandLimits). */

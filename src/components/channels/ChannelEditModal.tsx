@@ -98,6 +98,7 @@ export const ChannelEditModal: React.FC<ChannelEditModalProps> = ({
       ...validateChannel(editedChannel, bandLimits, maxChannels, {
         maxNameLength,
         blankTxAnyBand: caps?.blankTxAnyBand,
+        forbidTxBlanksFrequency: caps?.forbidTxBlanksFrequency,
         checkRxBand,
       }),
     ];

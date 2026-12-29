@@ -187,6 +187,8 @@ export interface RadioCapabilities {
    * TX may have a blank TX, and a write leaves any other out.
    */
   blankTxAnyBand?: boolean;
+  /** Forbid TX blanks the stored TX frequency rather than setting a separate flag. */
+  forbidTxBlanksFrequency?: boolean;
   /**
    * The write never drops a channel for being out of band.
    *
